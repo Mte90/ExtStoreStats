@@ -18,6 +18,36 @@ list_ext = config.get('Extension', 'list').split(",")
 today = time.strftime("%Y-%m-%d")
 html = '<html><head><title>ExtStoreStats</title></head><body>'
 
+def extract_store_data(text):
+    match = re.search(r"AF_initDataCallback\(\{key: 'ds:0'", text)
+    if match is None:
+        return None
+    start = text.find('data:[', match.end())
+    if start == -1:
+        return None
+    start = text.index('[', start)
+    depth = 0
+    in_string = False
+    escaped = False
+    for i in range(start, len(text)):
+        char = text[i]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == '\\':
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char == '[':
+            depth += 1
+        elif char == ']':
+            depth -= 1
+            if depth == 0:
+                return json.loads(text[start:i + 1])
+    return None
+
 def google_download(gc_ext):
     r = requests.get('https://chromewebstore.google.com/detail/%s' % gc_ext, headers = {
                 'X-Requested-With': 'XMLHttpRequest',
@@ -27,10 +57,19 @@ def google_download(gc_ext):
                 'Pragma': 'no-cache',
                 'Cache-Control': 'no-cache'
             }, cookies = { 'SOCS': 'CAISHAgBEhJnd3NfMjAyMzA4MTAtMF9SQzIaAmVuIAEaBgiA_LyaBg' })
+    # The page is served in variants: only some render the "N users" text, but
+    # all of them embed the item data as a JSON blob in the ds:0
+    # AF_initDataCallback script. The queried item's user count is at index 14.
+    ext_id = gc_ext.rsplit('/', 1)[-1]
+    data = extract_store_data(r.text)
+    if data is not None:
+        for item in data:
+            if isinstance(item, list) and len(item) > 14 and item[0] == ext_id:
+                return int(item[14])
     match = re.search(r'([\d,]+)\s*\+?\s*users', r.text)
-    if match is None:
-        raise RuntimeError('Chrome Web Store user count not found for %s (page layout changed?)' % gc_ext)
-    return int(match.group(1).replace(',', ''))
+    if match is not None:
+        return int(match.group(1).replace(',', ''))
+    raise RuntimeError('Chrome Web Store user count not found for %s (page layout changed?)' % gc_ext)
 
 for ext in list_ext:
     ext = ext.strip()
